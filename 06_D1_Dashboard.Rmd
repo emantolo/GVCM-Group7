@@ -1,0 +1,601 @@
+---
+title: "Malaysia Population Dashboard"
+author: "Group 7 | GVCM"
+output:
+  flexdashboard::flex_dashboard:
+    orientation: rows
+    vertical_layout: scroll
+    theme: cosmo
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+
+library(tidyverse)
+library(ggplot2)
+library(plotly)
+library(flexdashboard)
+library(htmltools)
+
+# Import data
+
+d1_clean <- read_csv(
+  "02_Cleaned_Data/d1_population_clean.csv",
+  show_col_types = FALSE
+)
+
+# Load existing charts
+
+source("04_Visual_Design.R", local = TRUE)
+source("05_D1_Population.R", local = TRUE)
+
+# Available filter years
+
+years <- c(2026, 2020, 2015, 2010)
+
+# Prepare linked filter data
+
+prepare_data <- function(selected_year) {
+
+  # Population ranking
+
+  ranking <- d1_clean %>%
+    filter(
+      year == selected_year,
+      sex == "both",
+      age == "overall",
+      ethnicity == "overall"
+    ) %>%
+    arrange(population_thousand) %>%
+    mutate(
+      million = population_thousand / 1000,
+      highlight = if_else(
+        row_number() > n() - 5,
+        "#D55E00",
+        "#BDBDBD"
+      )
+    )
+
+  # Gender composition
+
+  gender <- d1_clean %>%
+    filter(
+      year == selected_year,
+      state == "Selangor",
+      sex %in% c("male", "female"),
+      age == "overall",
+      ethnicity == "overall"
+    ) %>%
+    mutate(
+      percentage = population_thousand /
+        sum(population_thousand) * 100
+    )
+
+  # Population pyramid
+
+  pyramid <- d1_clean %>%
+    filter(
+      year == selected_year,
+      state == "Selangor",
+      sex %in% c("male", "female"),
+      age != "overall",
+      ethnicity == "overall"
+    ) %>%
+    mutate(
+      age_order = readr::parse_number(age)
+    ) %>%
+    arrange(age_order)
+
+  male <- pyramid %>% filter(sex == "male")
+
+  female <- pyramid %>% filter(sex == "female")
+
+  stopifnot(
+    nrow(ranking) == 16,
+    nrow(gender) == 2,
+    identical(male$age, female$age)
+  )
+
+  list(
+    states = ranking$state,
+    population = ranking$million,
+    colours = ranking$highlight,
+    male_pct = gender$percentage[gender$sex == "male"],
+    female_pct = gender$percentage[gender$sex == "female"],
+    ages = male$age,
+    male_pop = male$population_thousand,
+    female_pop = female$population_thousand
+  )
+}
+
+dashboard_data <- lapply(years, prepare_data)
+
+names(dashboard_data) <- as.character(years)
+
+dashboard_json <- jsonlite::toJSON(
+  dashboard_data,
+  auto_unbox = TRUE,
+  digits = 10
+)
+
+```
+
+Population Overview
+=====================================
+
+Row {data-height=140}
+-------------------------------------
+
+### Dashboard Controls
+
+<div style="padding:12px; background:#F0F6FA; border-radius:8px;">
+
+<b>Select Year:</b>
+
+<select id="yearFilter"
+style="padding:8px; width:160px; font-size:16px;
+border:1px solid #0072B2; border-radius:5px;">
+
+<option value="2026">2026</option>
+<option value="2020">2020</option>
+<option value="2015">2015</option>
+<option value="2010">2010</option>
+
+</select>
+
+<button id="resetFilter"
+style="background:#0072B2; color:white;
+padding:8px 18px; border:none; border-radius:5px;">
+Reset Filter
+</button>
+
+<p style="margin-top:10px;">
+Select a year to update Q2, Q3 and Q4 simultaneously.
+Hover for values, drag to zoom and double-click to reset.
+</p>
+
+</div>
+
+Row {data-height=480}
+-------------------------------------
+
+### D1-Q1 | Population Trend
+
+```{r}
+
+ggplotly(
+  p1 + theme(
+    plot.title = element_text(size = 13)
+  )
+) %>%
+  layout(
+    font = list(family = "Arial"),
+    margin = list(t = 80, b = 70)
+  ) %>%
+  config(displaylogo = FALSE)
+
+```
+
+Row {data-height=570}
+-------------------------------------
+
+### D1-Q2 | Population Ranking
+
+<div id="rankingChart" style="width:100%;height:490px;"></div>
+
+Row {data-height=360}
+-------------------------------------
+
+### D1-Q3 | Gender Composition
+
+<div id="genderChart" style="width:100%;height:280px;"></div>
+
+Row {data-height=650}
+-------------------------------------
+
+### D1-Q4 | Population Pyramid
+
+<div id="pyramidChart" style="width:100%;height:570px;"></div>
+
+Row {data-height=520}
+-------------------------------------
+
+### D1-Q5 | Linear Regression Model
+
+```{r}
+
+ggplotly(
+  p5 + theme(
+    plot.title = element_text(size = 13)
+  )
+) %>%
+  layout(
+    font = list(family = "Arial"),
+    margin = list(t = 80, b = 100),
+    legend = list(
+      orientation = "h",
+      y = -0.25
+    )
+  ) %>%
+  config(displaylogo = FALSE)
+
+```
+
+Row {data-height=200}
+-------------------------------------
+
+### Data Source and Instructions
+
+**Source:** Department of Statistics Malaysia (DOSM)
+
+[OpenDOSM Population Dataset](https://open.dosm.gov.my/data-catalogue/population_state)
+
+**Dashboard Features**
+
+- Linked year filter for Q2, Q3 and Q4.
+- Interactive tooltips.
+- Zoom and pan functionality.
+- Reset filter button.
+- Q1 and Q5 retain their original time periods.
+
+**Developed by Group 7 using RStudio and Plotly.**
+
+```{r linked-data, results='asis'}
+
+cat(
+  '<script>window.populationData = ',
+  dashboard_json,
+  ';</script>',
+  sep = ""
+)
+
+```
+
+<script>
+
+function updateDashboard() {
+
+  const year =
+    document.getElementById("yearFilter").value;
+
+  const d = window.populationData[year];
+
+  const config = {
+    responsive: true,
+    displaylogo: false,
+    scrollZoom: true
+  };
+
+  const sourceNote = {
+    text: "Source: DOSM, OpenDOSM Population by State",
+    xref: "paper",
+    yref: "paper",
+    x: 0,
+    y: -0.22,
+    showarrow: false,
+    xanchor: "left",
+    font: {size: 11, color: "#666666"}
+  };
+
+  // Q2: Population ranking
+
+  const rankingTrace = {
+
+    x: d.population,
+    y: d.states,
+    type: "bar",
+    orientation: "h",
+
+    marker: {
+      color: d.colours
+    },
+
+    text: d.population.map(
+      x => x.toFixed(2) + "M"
+    ),
+
+    textposition: "outside",
+
+    cliponaxis: false,
+
+    hovertemplate:
+      "%{y}<br>Year: " + year +
+      "<br>Population: %{x:.4f} million" +
+      "<extra></extra>"
+  };
+
+  Plotly.react(
+    "rankingChart",
+    [rankingTrace],
+    {
+
+      title: {
+        text:
+          d.states[d.states.length - 1] +
+          " recorded the highest population in " +
+          year +
+          "<br><sup>D1-Q2: Which five states had the highest population?</sup>",
+        font: {size: 17}
+      },
+
+      font: {family: "Arial"},
+
+      xaxis: {
+        title: "Population (million)",
+        range: [0, Math.max(...d.population) * 1.15]
+      },
+
+      yaxis: {
+        automargin: true,
+        categoryorder: "array",
+        categoryarray: d.states
+      },
+
+      margin: {
+        l: 150,
+        r: 55,
+        t: 85,
+        b: 90
+      },
+
+      annotations: [sourceNote],
+
+      showlegend: false
+
+    },
+    config
+  );
+
+  // Q3: Gender composition
+
+  const maleTrace = {
+
+    x: [d.male_pct],
+    y: ["Selangor"],
+
+    type: "bar",
+    orientation: "h",
+
+    name: "Male",
+
+    marker: {color: "#0072B2"},
+
+    text: [
+      "Male<br>" +
+      d.male_pct.toFixed(1) + "%"
+    ],
+
+    textposition: "inside",
+    insidetextanchor: "middle",
+
+    textfont: {
+      color: "white",
+      size: 17
+    },
+
+    hovertemplate:
+      "Selangor · Male<br>Year: " + year +
+      "<br>Percentage: %{x:.2f}%" +
+      "<extra></extra>"
+  };
+
+  const femaleTrace = {
+
+    x: [d.female_pct],
+    y: ["Selangor"],
+
+    type: "bar",
+    orientation: "h",
+
+    name: "Female",
+
+    marker: {color: "#E69F00"},
+
+    text: [
+      "Female<br>" +
+      d.female_pct.toFixed(1) + "%"
+    ],
+
+    textposition: "inside",
+    insidetextanchor: "middle",
+
+    textfont: {
+      color: "#222222",
+      size: 17
+    },
+
+    hovertemplate:
+      "Selangor · Female<br>Year: " + year +
+      "<br>Percentage: %{x:.2f}%" +
+      "<extra></extra>"
+  };
+
+  Plotly.react(
+    "genderChart",
+    [maleTrace, femaleTrace],
+    {
+
+      title: {
+        text:
+          "Male residents accounted for " +
+          d.male_pct.toFixed(1) +
+          "% of Selangor's population in " +
+          year +
+          "<br><sup>D1-Q3: What was the population composition by sex?</sup>",
+        font: {size: 17}
+      },
+
+      font: {family: "Arial"},
+
+      barmode: "stack",
+
+      xaxis: {
+        title: "Share of population (%)",
+        range: [0, 100],
+        ticksuffix: "%"
+      },
+
+      margin: {
+        l: 90,
+        r: 40,
+        t: 80,
+        b: 85
+      },
+
+      annotations: [
+        {...sourceNote, y: -0.52}
+      ],
+
+      showlegend: false
+
+    },
+    config
+  );
+
+  // Q4: Population pyramid
+
+  const totals = d.male_pop.map(
+    (v, i) => v + d.female_pop[i]
+  );
+
+  const largestIndex =
+    totals.indexOf(Math.max(...totals));
+
+  const largestAge = d.ages[largestIndex];
+
+  const malePyramid = {
+
+    x: d.male_pop.map(v => -v),
+
+    y: d.ages,
+
+    customdata: d.male_pop,
+
+    type: "bar",
+
+    orientation: "h",
+
+    name: "Male",
+
+    marker: {color: "#0072B2"},
+
+    hovertemplate:
+      "Selangor · Male<br>Age: %{y}" +
+      "<br>Year: " + year +
+      "<br>Population: %{customdata:.1f} thousand" +
+      "<extra></extra>"
+  };
+
+  const femalePyramid = {
+
+    x: d.female_pop,
+
+    y: d.ages,
+
+    type: "bar",
+
+    orientation: "h",
+
+    name: "Female",
+
+    marker: {color: "#E69F00"},
+
+    hovertemplate:
+      "Selangor · Female<br>Age: %{y}" +
+      "<br>Year: " + year +
+      "<br>Population: %{x:.1f} thousand" +
+      "<extra></extra>"
+  };
+
+  const limit =
+    Math.ceil(
+      Math.max(...d.male_pop, ...d.female_pop) / 100
+    ) * 100;
+
+  const ticks = [];
+
+  for (let i = -limit; i <= limit; i += 100) {
+    ticks.push(i);
+  }
+
+  Plotly.react(
+    "pyramidChart",
+    [malePyramid, femalePyramid],
+    {
+
+      title: {
+        text:
+          "People aged " + largestAge +
+          " formed Selangor's largest age group in " +
+          year +
+          "<br><sup>D1-Q4: How was the population distributed by age and sex?</sup>",
+        font: {size: 17}
+      },
+
+      font: {family: "Arial"},
+
+      barmode: "relative",
+
+      xaxis: {
+        title: "Population (thousand)",
+        range: [-limit, limit],
+        tickvals: ticks,
+        ticktext: ticks.map(v => Math.abs(v))
+      },
+
+      yaxis: {
+        title: "Age Group (years)",
+        type: "category",
+        categoryorder: "array",
+        categoryarray: d.ages
+      },
+
+      legend: {
+        orientation: "h",
+        y: -0.16
+      },
+
+      margin: {
+        l: 90,
+        r: 40,
+        t: 85,
+        b: 125
+      },
+
+      annotations: [
+        {...sourceNote, y: -0.29}
+      ]
+
+    },
+    config
+  );
+
+}
+
+function initialiseDashboard() {
+
+  if (!window.Plotly || !window.populationData) {
+    setTimeout(initialiseDashboard, 300);
+    return;
+  }
+
+  document.getElementById("yearFilter")
+    .addEventListener("change", updateDashboard);
+
+  document.getElementById("resetFilter")
+    .addEventListener("click", function(){
+
+      document.getElementById("yearFilter").value =
+        "2026";
+
+      updateDashboard();
+
+    });
+
+  updateDashboard();
+
+}
+
+window.addEventListener("load", initialiseDashboard);
+
+</script>

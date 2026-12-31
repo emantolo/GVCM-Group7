@@ -1,0 +1,742 @@
+---
+title: "Malaysia Household Income Dashboard"
+author: "Group 7 | GVCM"
+output:
+  flexdashboard::flex_dashboard:
+    orientation: rows
+    vertical_layout: scroll
+    theme: cosmo
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+
+library(tidyverse)
+library(ggplot2)
+library(plotly)
+library(flexdashboard)
+library(htmltools)
+library(htmlwidgets)
+library(leaflet)
+library(sf)
+
+# Load existing scripts
+
+source("09_D3_Household_Income.R", local = TRUE)
+
+# Available survey years
+
+years <- c(2024, 2022, 2019, 2016)
+
+# Prepare linked data
+
+prepare_income <- function(yr) {
+
+  income <- d3_clean %>%
+    filter(year == yr) %>%
+    drop_na(income_median_rm) %>%
+    arrange(desc(income_median_rm), state) %>%
+
+    mutate(
+      ranking = row_number(),
+
+      colour = if_else(
+        ranking <= 5,
+        "#D55E00",
+        "#BDBDBD"
+      )
+    ) %>%
+
+    arrange(desc(ranking))
+
+  stopifnot(
+    nrow(income) == 16,
+    n_distinct(income$state) == 16
+  )
+
+  list(
+    states = income$state,
+    values = income$income_median_rm,
+    colours = income$colour
+  )
+}
+
+income_data <- lapply(
+  years,
+  prepare_income
+)
+
+names(income_data) <- as.character(years)
+
+income_json <- jsonlite::toJSON(
+  income_data,
+  auto_unbox = TRUE
+)
+
+# Prepare geographical boundaries
+
+map_clean <- malaysia_map %>%
+  select(state_name) %>%
+  st_transform(4326)
+
+# Convert boundaries into GeoJSON
+
+temp_map <- tempfile(fileext = ".geojson")
+
+st_write(
+  map_clean,
+  temp_map,
+  driver = "GeoJSON",
+  quiet = TRUE
+)
+
+map_json <- paste(
+  readLines(temp_map, warn = FALSE),
+  collapse = ""
+)
+
+unlink(temp_map)
+
+```
+
+Household Income Overview
+=====================================
+
+Row {data-height=150}
+-------------------------------------
+
+### Dashboard Controls
+
+<div style="background:#EDF5FA;
+padding:15px;border-radius:8px;">
+
+<b>Select Year:</b>
+
+<select id="incomeYear"
+style="padding:8px;width:160px;
+border:1px solid #0072B2;
+border-radius:5px;font-size:16px;">
+
+<option value="2024">2024</option>
+<option value="2022">2022</option>
+<option value="2019">2019</option>
+<option value="2016">2016</option>
+
+</select>
+
+<button id="resetIncome"
+style="background:#0072B2;
+color:white;padding:9px 18px;
+border:none;border-radius:5px;">
+Reset Filter
+</button>
+
+<p style="margin-top:10px;">
+Select a year to update the income ranking
+and Malaysia map simultaneously.
+Hover over states and observations for details.
+</p>
+
+</div>
+
+Row {data-height=500}
+-------------------------------------
+
+### D3-Q1 | Household Income Trend
+
+```{r}
+
+income_trend <- d3_p1 +
+
+  labs(
+    title = stringr::str_wrap(
+      headline_d3_q1,
+      width = 80
+    )
+  ) +
+
+  theme(
+    plot.title = element_text(size = 13)
+  )
+
+ggplotly(income_trend) %>%
+
+  layout(
+    font = list(family = "Arial"),
+
+    margin = list(
+      t = 90,
+      b = 100,
+      l = 100,
+      r = 70
+    ),
+
+    legend = list(
+      orientation = "h",
+      y = -0.25
+    )
+  ) %>%
+
+  config(
+    displaylogo = FALSE,
+    scrollZoom = TRUE
+  )
+
+```
+
+Source: DOSM, Household Income Survey.
+Income values are nominal and not adjusted for inflation.
+
+Row {data-height=620}
+-------------------------------------
+
+### D3-Q2 | Median Household Income Ranking
+
+<div id="incomeRanking"
+style="width:100%;height:510px;">
+</div>
+
+Source: DOSM, Household Income Survey.
+The five highest median incomes are highlighted in orange.
+
+Row {data-height=660}
+-------------------------------------
+
+### D3-Q3 | Geographic Distribution of Household Income
+
+<div id="mapHeadline"
+style="font-size:18px;font-weight:bold;
+text-align:center;padding:10px;">
+</div>
+
+```{r}
+
+income_map <- leaflet(
+  options = leafletOptions(
+    zoomControl = TRUE,
+    minZoom = 4,
+    maxZoom = 12
+  ),
+  height = 480
+) %>%
+
+  setView(
+    lng = 109.5,
+    lat = 4.2,
+    zoom = 5
+  )
+
+income_map <- htmlwidgets::onRender(
+  income_map,
+
+  "
+  function(el, x, data) {
+
+    var map = this;
+
+    var geo = JSON.parse(data.geo);
+
+    var incomeData = JSON.parse(data.incomes);
+
+    var currentLayer;
+
+    var yearSelect =
+      document.getElementById('incomeYear');
+
+    function getColour(value) {
+
+      if (value == null) return '#CCCCCC';
+
+      if (value >= 10000) return '#08306B';
+
+      if (value >= 8000) return '#08519C';
+
+      if (value >= 6000) return '#3182BD';
+
+      if (value >= 4000) return '#6BAED6';
+
+      return '#DEEBF7';
+    }
+
+    function drawMap() {
+
+      var year = yearSelect.value;
+
+      var d = incomeData[year];
+
+      var lookup = {};
+
+      d.states.forEach(function(state, i) {
+        lookup[state] = d.values[i];
+      });
+
+      if (currentLayer) {
+        map.removeLayer(currentLayer);
+      }
+
+      currentLayer = L.geoJSON(geo, {
+
+        style: function(feature) {
+
+          var state = feature.properties.state_name;
+
+          var value = lookup[state];
+
+          return {
+            fillColor: getColour(value),
+            weight: 1,
+            opacity: 1,
+            color: '#555555',
+            fillOpacity: 0.9
+          };
+        },
+
+        onEachFeature: function(feature, layer) {
+
+          var state = feature.properties.state_name;
+
+          var value = lookup[state];
+
+          var formatted = value == null
+            ? 'No data'
+            : 'RM' + value.toLocaleString('en-US');
+
+          layer.bindTooltip(
+            '<b>' + state + '</b><br>' +
+            'Year: ' + year + '<br>' +
+            'Median monthly income: ' + formatted,
+            {sticky: true}
+          );
+
+          layer.on({
+
+            mouseover: function(e) {
+              e.target.setStyle({
+                weight: 3,
+                color: '#D55E00',
+                fillOpacity: 1
+              });
+            },
+
+            mouseout: function(e) {
+              currentLayer.resetStyle(e.target);
+            },
+
+            click: function(e) {
+              map.fitBounds(e.target.getBounds());
+            }
+
+          });
+
+        }
+
+      }).addTo(map);
+
+      document.getElementById('mapHeadline')
+        .textContent =
+          d.states[d.states.length - 1] +
+          ' recorded the highest median income in ' +
+          year;
+
+      map.invalidateSize();
+
+      map.fitBounds(
+        currentLayer.getBounds(),
+        {padding: [12,12]}
+      );
+
+    }
+
+    var legend = L.control({
+      position: 'bottomright'
+    });
+
+    legend.onAdd = function() {
+
+      var div = L.DomUtil.create('div');
+
+      div.style.background = 'white';
+      div.style.padding = '10px';
+      div.style.borderRadius = '6px';
+      div.style.fontSize = '12px';
+      div.style.lineHeight = '20px';
+
+      var labels = [
+        'Below RM4,000',
+        'RM4,000 - 5,999',
+        'RM6,000 - 7,999',
+        'RM8,000 - 9,999',
+        'RM10,000 and above'
+      ];
+
+      var colours = [
+        '#DEEBF7',
+        '#6BAED6',
+        '#3182BD',
+        '#08519C',
+        '#08306B'
+      ];
+
+      div.innerHTML =
+        '<b>Median Monthly Income</b><br>';
+
+      labels.forEach(function(label,i) {
+
+        div.innerHTML +=
+          '<span style=\\\"color:' +
+          colours[i] +
+          ';font-size:21px;\\\">■</span> ' +
+          label + '<br>';
+
+      });
+
+      return div;
+
+    };
+
+    legend.addTo(map);
+
+    yearSelect.addEventListener(
+      'change',
+      drawMap
+    );
+
+    setTimeout(drawMap, 300);
+
+  }
+  ",
+
+  data = list(
+    geo = map_json,
+    incomes = as.character(income_json)
+  )
+)
+
+income_map
+
+```
+
+Hover over a state to view its median income.
+Click a state to zoom in.
+
+Source: DOSM, OpenDOSM. Boundaries: atifmustaffa/malaysia-geojson.
+
+Row {data-height=500}
+-------------------------------------
+
+### D3-Q4 | Household Income Distribution
+
+```{r}
+
+distribution_chart <- d3_p4 +
+
+  labs(
+    title = stringr::str_wrap(
+      headline_d3_q4,
+      width = 80
+    )
+  ) +
+
+  theme(
+    plot.title = element_text(size = 13)
+  )
+
+ggplotly(distribution_chart) %>%
+
+  layout(
+    font = list(family = "Arial"),
+
+    margin = list(
+      t = 90,
+      b = 90,
+      l = 80,
+      r = 70
+    ),
+
+    showlegend = FALSE
+  ) %>%
+
+  config(
+    displaylogo = FALSE,
+    scrollZoom = TRUE
+  )
+
+```
+
+Source: DOSM, Household Income Survey.
+Each dot represents a state or federal territory.
+
+Row {data-height=550}
+-------------------------------------
+
+### D3-Q5 | Mean and Median Household Income Regression
+
+```{r}
+
+reg_income <- d3_q5 %>%
+  arrange(income_mean_rm)
+
+income_regression <- plot_ly(
+
+  data = reg_income,
+
+  x = ~income_mean_rm,
+
+  y = ~income_median_rm,
+
+  type = "scatter",
+
+  mode = "markers",
+
+  name = "Observed data",
+
+  marker = list(
+    size = 12,
+    color = "#0072B2"
+  ),
+
+  text = ~paste0(
+    "State: ", state,
+    "<br>Mean Income: RM",
+    scales::comma(income_mean_rm),
+    "<br>Median Income: RM",
+    scales::comma(income_median_rm)
+  ),
+
+  hoverinfo = "text"
+
+) %>%
+
+  add_lines(
+
+    x = ~income_mean_rm,
+
+    y = ~predicted,
+
+    name = "Trend (model)",
+
+    line = list(
+      color = "#444444",
+      width = 2.5,
+      dash = "dash"
+    ),
+
+    hovertemplate = paste0(
+      "Mean income: RM%{x:,.0f}",
+      "<br>Predicted median: RM%{y:,.2f}",
+      "<extra></extra>"
+    )
+  ) %>%
+
+  layout(
+
+    title = list(
+      text = paste0(
+        headline_d3_q5,
+        "<br><sup>",
+        equation_d3,
+        "</sup>"
+      ),
+
+      font = list(size = 16)
+    ),
+
+    xaxis = list(
+      title = "Mean Monthly Household Income (RM)",
+      tickprefix = "RM",
+      tickformat = ",.0f"
+    ),
+
+    yaxis = list(
+      title = "Median Monthly Household Income (RM)",
+      tickprefix = "RM",
+      tickformat = ",.0f"
+    ),
+
+    font = list(family = "Arial"),
+
+    legend = list(
+      orientation = "h",
+      y = -0.25
+    ),
+
+    margin = list(
+      l = 110,
+      r = 50,
+      t = 95,
+      b = 110
+    )
+  ) %>%
+
+  config(
+    displaylogo = FALSE,
+    scrollZoom = TRUE
+  )
+
+income_regression
+
+```
+
+Source: DOSM, Household Income Survey, 2024.
+Association does not establish causation.
+
+Row {data-height=200}
+-------------------------------------
+
+### Data Sources and Dashboard Instructions
+
+**Publisher:** Department of Statistics Malaysia (DOSM)
+
+[OpenDOSM Household Income Dataset](https://open.dosm.gov.my/data-catalogue/hh_income_state)
+
+[Malaysia Geographical Boundaries](https://github.com/atifmustaffa/malaysia-geojson)
+
+- Select a year to update Q2 and Q3 simultaneously.
+- Hover over states to view exact income values.
+- Click a state to zoom into its geographical boundaries.
+- Use Reset Filter to restore the 2024 selection.
+- Q1, Q4 and Q5 retain their original study periods.
+
+**Developed by Group 7 using RStudio, Plotly and Leaflet.**
+
+```{r linked-data, results='asis'}
+
+cat(
+  '<script>window.incomeData = ',
+  income_json,
+  ';</script>',
+  sep = ""
+)
+
+```
+
+<script>
+
+function updateIncomeRanking() {
+
+  const year =
+    document.getElementById("incomeYear").value;
+
+  const d = window.incomeData[year];
+
+  const rankingTrace = {
+
+    x: d.values,
+    y: d.states,
+
+    type: "bar",
+
+    orientation: "h",
+
+    marker: {
+      color: d.colours
+    },
+
+    text: d.values.map(
+      x => "RM" + x.toLocaleString("en-US")
+    ),
+
+    textposition: "outside",
+
+    cliponaxis: false,
+
+    hovertemplate:
+      "%{y}<br>Year: " + year +
+      "<br>Median income: RM%{x:,.0f}" +
+      "<extra></extra>"
+  };
+
+  Plotly.react(
+
+    "incomeRanking",
+
+    [rankingTrace],
+
+    {
+
+      title: {
+        text:
+          d.states[d.states.length - 1] +
+          " recorded the highest median income in " +
+          year +
+          "<br><sup>D3-Q2: Which five locations recorded the highest median household incomes?</sup>",
+
+        font: {size: 17}
+      },
+
+      font: {family: "Arial"},
+
+      xaxis: {
+        title: "Median Monthly Household Income (RM)",
+        tickprefix: "RM",
+        tickformat: ",.0f",
+        range: [0, Math.max(...d.values) * 1.2]
+      },
+
+      yaxis: {
+        automargin: true,
+        categoryorder: "array",
+        categoryarray: d.states
+      },
+
+      margin: {
+        l: 160,
+        r: 70,
+        t: 90,
+        b: 70
+      },
+
+      showlegend: false
+
+    },
+
+    {
+      responsive: true,
+      displaylogo: false,
+      scrollZoom: true
+    }
+  );
+
+}
+
+function initialiseIncomeDashboard() {
+
+  if (!window.Plotly || !window.incomeData) {
+
+    setTimeout(
+      initialiseIncomeDashboard,
+      300
+    );
+
+    return;
+  }
+
+  const selector =
+    document.getElementById("incomeYear");
+
+  selector.addEventListener(
+    "change",
+    updateIncomeRanking
+  );
+
+  document.getElementById("resetIncome")
+    .addEventListener("click", function(){
+
+      selector.value = "2024";
+
+      selector.dispatchEvent(
+        new Event("change")
+      );
+
+    });
+
+  updateIncomeRanking();
+
+}
+
+window.addEventListener(
+  "load",
+  initialiseIncomeDashboard
+);
+
+</script>
